@@ -1,10 +1,10 @@
 package com.github.rafalh.ghidra.dwarfone;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
-import java.util.Stack;
+import java.util.Deque;
 
 import com.github.rafalh.ghidra.dwarfone.model.AttributeName;
 import com.github.rafalh.ghidra.dwarfone.model.DebugInfoEntry;
@@ -17,6 +17,7 @@ import ghidra.app.util.bin.format.dwarf.sectionprovider.BaseSectionProvider;
 import ghidra.app.util.importer.MessageLog;
 import ghidra.program.model.address.AddressSetView;
 import ghidra.program.model.listing.Program;
+import ghidra.util.exception.CancelledException;
 import ghidra.util.task.TaskMonitor;
 
 public class DWARF1ProgramAnalyzer {
@@ -30,11 +31,12 @@ public class DWARF1ProgramAnalyzer {
     private final DWARF1FunctionImporter dwarfFunctionImporter;
     private final DWARF1VariableImporter dwarfVariableImporter;
 
-    public DWARF1ProgramAnalyzer(Program program, AddressSetView set, TaskMonitor monitor, MessageLog log) {
+    public DWARF1ProgramAnalyzer(Program program, AddressSetView set, TaskMonitor monitor, MessageLog log,
+            boolean mwccExtensions) {
         this.program = program;
         this.monitor = monitor;
         this.log = log;
-        dwarfProgram = new DWARF1Program(program, set);
+        dwarfProgram = new DWARF1Program(program, set, mwccExtensions);
         dwarfTypeManager = new DWARF1TypeManager(dwarfProgram, log);
         typeExtractor = new DWARF1TypeExtractor(dwarfProgram, log, dwarfTypeManager);
         dwarfTypeImporter = new DWARF1TypeImporter(dwarfProgram, log, dwarfTypeManager, typeExtractor);
@@ -43,14 +45,16 @@ public class DWARF1ProgramAnalyzer {
         dwarfTypeManager.setTypeImporter(dwarfTypeImporter); 
     }
 
-    public boolean process() {
-        try (var sectionProvider = BaseSectionProvider.createSectionProviderFor(program, monitor)) {
+    public boolean process() throws CancelledException {
+        try (dwarfFunctionImporter;
+                var sectionProvider = BaseSectionProvider.createSectionProviderFor(program, monitor)) {
             var debug = sectionProvider.getSectionAsByteProvider(DWARF1SectionNames.DEBUG, monitor);
             if (debug == null) {
                 log.appendMsg("No DWARF1 debug section found.");
                 return false;
             }
-            var line = sectionProvider.getSectionAsByteProvider(DWARF1SectionNames.LINE, monitor);
+            ByteProvider line = dwarfProgram.importsMwccExtensions()
+                    ? sectionProvider.getSectionAsByteProvider(DWARF1SectionNames.LINE, monitor) : null;
             processDebugSection(debug, line);
             return true;
         } catch (IOException e) {
@@ -63,84 +67,53 @@ public class DWARF1ProgramAnalyzer {
         return !program.getLanguage().isBigEndian();
     }
 
-    private void processDebugSection(ByteProvider bp, ByteProvider lineBp) throws IOException {
+    private void processDebugSection(ByteProvider bp, ByteProvider lineBp) throws IOException, CancelledException {
         BinaryReader br = new BinaryReader(bp, isLittleEndian());
         
-        Stack<DebugInfoEntry> parentStack = new Stack<>(); 
-        List<DebugInfoEntry> topLevelDies = new ArrayList<>(); 
+        Deque<Scope> scopes = new ArrayDeque<>();
+        List<DebugInfoEntry> topLevelDies = new ArrayList<>();
+        long sectionEnd = bp.length();
 
-        monitor.setMaximum(bp.length());
-        monitor.setMessage("Parsing DWARF1 debug section (building tree)...");
-
-        while (br.getPointerIndex() < bp.length() && !monitor.isCancelled()) {
+        monitor.initialize(sectionEnd, "Parsing DWARF1 debug section...");
+        while (br.getPointerIndex() < sectionEnd) {
+            monitor.checkCancelled();
             long offset = br.getPointerIndex();
             monitor.setProgress(offset);
 
-            // Determine the *current* logical parent.
-            DebugInfoEntry currentParent = parentStack.isEmpty() ? null : parentStack.peek();
-
-            // Check if we've moved past the end of the current parent's children scope,
-            // often indicated by AT_sibling pointing past the current DIE.
-            // If a DIE has an AT_sibling attribute, all DIEs up to that offset are its children.
-            // If the current offset is equal to or past the parent's sibling attribute, pop the parent.
-            if (currentParent != null) {
-                Optional<RefAttributeValue> parentSiblingOpt = currentParent.<RefAttributeValue>getAttribute(AttributeName.SIBLING);
-                if (parentSiblingOpt.isPresent() && offset >= parentSiblingOpt.get().get()) {
-                    parentStack.pop();
-                    currentParent = parentStack.isEmpty() ? null : parentStack.peek(); // Update currentParent after pop
-                }
+            while (!scopes.isEmpty() && offset >= scopes.peek().end()) {
+                scopes.pop();
             }
-            
-            // Now, parse the current DIE, passing the determined currentParent.
-            DebugInfoEntry die = new DebugInfoEntry(br, currentParent); 
-            
-            // Add the DIE to the dwarfProgram's internal map for lookups by reference.
-            if (die.getTag() != Tag.NULL)  {
-                dwarfProgram.addEntry(die);
+            Scope scope = scopes.peek();
+            long scopeEnd = scope == null ? sectionEnd : scope.end();
+            DebugInfoEntry parent = scope == null ? null : scope.owner();
+            DebugInfoEntry die = new DebugInfoEntry(br, parent, scopeEnd, dwarfProgram.importsMwccExtensions());
+            if (die.getTag() == Tag.NULL || die.getTag() == Tag.PADDING) {
+                continue;
             }
 
-            // If this DIE can be a parent itself, push it onto the stack.
-            // This is determined by its tag or the presence of AT_sibling, which implies it's a compound DIE.
-            boolean canHaveChildren = die.getTag() == Tag.COMPILE_UNIT ||
-                                      die.getTag() == Tag.GLOBAL_SUBROUTINE ||
-                                      die.getTag() == Tag.SUBROUTINE ||
-                                      die.getTag() == Tag.LEXICAL_BLOCK ||
-                                      die.getTag() == Tag.INLINED_SUBROUTINE ||
-                                      die.getTag() == Tag.CLASS_TYPE ||
-                                      die.getTag() == Tag.ENUMERATION_TYPE || 
-                                      die.getTag() == Tag.STRUCTURE_TYPE ||
-                                      // AT_sibling indicates it's a "compound" DIE that groups others.
-                                      // For DWARF1, this is a strong indicator it can have children.
-                                      die.getAttribute(AttributeName.SIBLING).isPresent(); 
-                                      
-            if (canHaveChildren) { 
-                parentStack.push(die);
+            long nextOffset = br.getPointerIndex();
+            long sibling = die.<RefAttributeValue>getAttribute(AttributeName.SIBLING)
+                    .map(RefAttributeValue::get).orElse(nextOffset);
+            // The final compilation unit may point beyond the end of the section.
+            if (scope == null && die.getTag() == Tag.COMPILE_UNIT) {
+                sibling = Math.min(sibling, sectionEnd);
             }
-
-            // Only collect true top-level DIEs (those with no parent on the stack at creation).
-            if (currentParent == null && die.getTag() != Tag.NULL) {
+            if (sibling < nextOffset || sibling > scopeEnd) {
+                throw new IOException("Invalid AT_sibling at DIE 0x" + Long.toHexString(offset));
+            }
+            if (sibling > nextOffset) {
+                scopes.push(new Scope(die, sibling));
+            }
+            dwarfProgram.addEntry(die);
+            if (parent == null) {
                 topLevelDies.add(die);
-            }
-            
-            // Safety check: if the reader didn't advance, break to prevent infinite loop.
-            if (br.getPointerIndex() == offset) {
-                log.appendMsg(String.format("[ERROR] DWARF parser stuck at offset 0x%X. Possible malformed data or internal error. Stopping.", offset));
-                // Attempt to advance past the problematic DIE's declared length if available to recover
-                long declaredEndOffset = die.getRef() + die.getLength(); 
-                if (br.getPointerIndex() < declaredEndOffset) {
-                    br.setPointerIndex(declaredEndOffset);
-                } else {
-                     break; // Cannot recover, stuck
-                }
             }
         }
 
-        // Second pass: Process only the top-level DIEs.
-        monitor.setMaximum(topLevelDies.size());
-        monitor.setMessage("Processing DWARF1 Top-Level Debug Info Entries...");
+        monitor.initialize(topLevelDies.size(), "Importing DWARF1 debug information...");
         for (DebugInfoEntry die : topLevelDies) {
-            monitor.setProgress(topLevelDies.indexOf(die));
-            processTopLevelDebugInfoEntry(die); 
+            processTopLevelDebugInfoEntry(die);
+            monitor.incrementProgress(1);
         }
 
         dwarfVariableImporter.processDeferredVariables();
@@ -150,10 +123,14 @@ public class DWARF1ProgramAnalyzer {
         }
     }
 
-    private void processLineSection(List<DebugInfoEntry> topLevelDies, ByteProvider lineBp) {
+    private record Scope(DebugInfoEntry owner, long end) {}
+
+    private void processLineSection(List<DebugInfoEntry> topLevelDies, ByteProvider lineBp)
+            throws CancelledException {
         monitor.setMessage("Processing DWARF1 .line section...");
         var lineImporter = new DWARF1LineInfoImporter(dwarfProgram, log, monitor);
         for (DebugInfoEntry die : topLevelDies) {
+            monitor.checkCancelled();
             if (die.getTag() == Tag.COMPILE_UNIT) {
                 try {
                     lineImporter.processCompileUnit(die, lineBp);
@@ -173,7 +150,8 @@ public class DWARF1ProgramAnalyzer {
      * takes over (e.g., DWARF1FunctionImporter for SUBROUTINEs).
      * * @param die The DebugInfoEntry to process.
      */
-    private void processTopLevelDebugInfoEntry(DebugInfoEntry die) {
+    private void processTopLevelDebugInfoEntry(DebugInfoEntry die) throws CancelledException {
+        monitor.checkCancelled();
         try {
             switch (die.getTag()) {
                 case COMPILE_UNIT:
@@ -198,9 +176,11 @@ public class DWARF1ProgramAnalyzer {
                     dwarfFunctionImporter.processSubroutine(die); // Function importer handles its own subtree recursively
                     break;
                 case CLASS_TYPE:
+                case STRUCTURE_TYPE:
+                case UNION_TYPE:
                 case ENUMERATION_TYPE:
                 case TYPEDEF:
-                    dwarfTypeImporter.processTypeDebugInfoEntry(die);
+                    dwarfTypeManager.getUserDataType(die.getRef());
                     break;
                 case INLINED_SUBROUTINE:
                 case LEXICAL_BLOCK:
@@ -210,7 +190,7 @@ public class DWARF1ProgramAnalyzer {
                 default:
                     break;
             }
-        } catch (Exception e) {
+        } catch (RuntimeException e) {
             log.appendException(e);
             log.appendMsg("ERROR: Failed to process debug info entry " + die.getTag() + " at 0x" + Long.toHexString(die.getRef()) + ": " + e.getMessage());
         }

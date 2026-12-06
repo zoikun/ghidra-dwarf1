@@ -28,7 +28,10 @@ import ghidra.util.task.TaskMonitor;
 /**
  * Analyzer of DWARF1 debug information.
  */
-public class DWARF1Analyzer extends AbstractAnalyzer {
+public final class DWARF1Analyzer extends AbstractAnalyzer {
+
+	private static final String OPTION_MWCC_EXTENSIONS = "Import MWCC extensions";
+	private static final boolean DEFAULT_MWCC_EXTENSIONS = true;
 
 	public DWARF1Analyzer() {
 		super("DWARF1", "Parse and import DWARF1 debug information data. Supports MWCC extensions.", AnalyzerType.BYTE_ANALYZER);
@@ -38,23 +41,24 @@ public class DWARF1Analyzer extends AbstractAnalyzer {
 
 	@Override
 	public boolean canAnalyze(Program program) {
-		var sectionProvider = BaseSectionProvider.createSectionProviderFor(program, TaskMonitor.DUMMY);
-		return sectionProvider.hasSection(DWARF1SectionNames.DEBUG);
+		try (var sectionProvider = BaseSectionProvider.createSectionProviderFor(program, TaskMonitor.DUMMY)) {
+			return sectionProvider.hasSection(DWARF1SectionNames.DEBUG);
+		}
 	}
 
 	@Override
 	public void registerOptions(Options options, Program program) {
-
-//		options.registerOption("Option name goes here", false, null,
-//			"Option description goes here");
+		options.registerOption(OPTION_MWCC_EXTENSIONS, DEFAULT_MWCC_EXTENSIONS, null,
+			"Import MWCC-specific types, variable locations, and PS2 source line information.");
 	}
 	
 	@Override
 	public boolean added(Program program, AddressSetView set, TaskMonitor monitor, MessageLog log)
 			throws CancelledException {
 
-		var programAnalyzer = new DWARF1ProgramAnalyzer(program, set, monitor, log);
-		programAnalyzer.process();
-		return true;
+		boolean mwccExtensions = program.getOptions(Program.ANALYSIS_PROPERTIES)
+				.getOptions(getName()).getBoolean(OPTION_MWCC_EXTENSIONS, DEFAULT_MWCC_EXTENSIONS);
+		var programAnalyzer = new DWARF1ProgramAnalyzer(program, set, monitor, log, mwccExtensions);
+		return programAnalyzer.process();
 	}
 }

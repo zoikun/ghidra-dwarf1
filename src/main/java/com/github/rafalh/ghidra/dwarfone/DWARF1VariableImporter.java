@@ -15,6 +15,7 @@ import ghidra.program.model.listing.Program;
 import ghidra.program.model.symbol.Namespace; // Import Namespace
 import ghidra.program.model.symbol.SourceType;
 import ghidra.program.model.symbol.Symbol; // Import Symbol
+import ghidra.util.exception.CancelledException;
 import ghidra.util.task.TaskMonitor;
 import ghidra.program.model.util.CodeUnitInsertionException;
 import ghidra.util.exception.InvalidInputException;
@@ -74,7 +75,7 @@ public class DWARF1VariableImporter {
         DataType dt = typeExtractor.extractDataType(die);
 
         // Check for unresolved types (null, default, or zero-length)
-        if (dt == null || dt.getLength() <= 0 || dt == DataType.DEFAULT) {
+        if (dt == null || dt.isZeroLength() || dt.getLength() <= 0 || dt == DataType.DEFAULT) {
             if (!isDeferredPass) {
                 // If it's the first pass and type is not ready, defer it
                 // log.appendMsg("Deferring variable " + name + " at 0x" + Long.toHexString(addr.getOffset()) +
@@ -127,16 +128,18 @@ public class DWARF1VariableImporter {
     }
     
     // Public method to be called by DWARF1ProgramAnalyzer for the second pass
-    public void processDeferredVariables() {
+    public void processDeferredVariables() throws CancelledException {
+        monitor.checkCancelled();
         if (deferredVariables.isEmpty()) {
             return;
         }
         monitor.setMessage("Processing deferred variables...");
-        monitor.setMaximum(deferredVariables.size());
+        monitor.initialize(deferredVariables.size());
         // log.appendMsg("Attempting to process " + deferredVariables.size() + " deferred variables...");
         for (DebugInfoEntry die : deferredVariables) {
-            monitor.setProgress(deferredVariables.indexOf(die));
-            processVariable(die, true); 
+            monitor.checkCancelled();
+            processVariable(die, true);
+            monitor.incrementProgress(1);
         }
         deferredVariables.clear(); // Clear the list after attempting to process all
     }

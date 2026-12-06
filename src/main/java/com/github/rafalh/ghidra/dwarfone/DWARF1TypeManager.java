@@ -2,7 +2,8 @@ package com.github.rafalh.ghidra.dwarfone;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Optional;
+import java.util.HashSet;
+import java.util.Set;
 
 import com.github.rafalh.ghidra.dwarfone.model.DebugInfoEntry;
 import com.github.rafalh.ghidra.dwarfone.model.FundamentalType;
@@ -17,6 +18,7 @@ public class DWARF1TypeManager {
     private DWARF1TypeImporter dwarfTypeImporter;
 
     private final Map<Long, DataType> userDataTypeMap = new HashMap<>();
+    private final Set<Long> resolving = new HashSet<>();
 
     public DWARF1TypeManager(DWARF1Program program, MessageLog log) {
         this.dwarfProgram = program; // Assign to dwarfProgram
@@ -24,22 +26,35 @@ public class DWARF1TypeManager {
     }
 
     public DataType getUserDataType(long ref) {
-        var cachedDtOpt = Optional.ofNullable(userDataTypeMap.get(ref));
-        if (cachedDtOpt.isPresent()) {
-            return cachedDtOpt.get();
+        DataType cached = userDataTypeMap.get(ref);
+        if (cached != null) {
+            return cached;
+        }
+        if (!resolving.add(ref)) {
+            throw new IllegalArgumentException("Circular type reference at DIE 0x" + Long.toHexString(ref));
         }
         try {
-            DebugInfoEntry die = dwarfProgram.getDebugInfoEntry(ref) // Use dwarfProgram here
-                    .orElseThrow(() -> new IllegalArgumentException("Cannot find DIE for reference " + ref));
-            return dwarfTypeImporter.processTypeDebugInfoEntry(die);
-        } catch (Exception e) {
-            log.appendMsg("Failed to resolve type reference: " + ref);
+            DebugInfoEntry die = dwarfProgram.getDebugInfoEntry(ref)
+                    .orElseThrow(() -> new IllegalArgumentException("Missing DIE at 0x" + Long.toHexString(ref)));
+            DataType type = dwarfTypeImporter.processTypeDebugInfoEntry(die);
+            if (type != DataType.DEFAULT) {
+                userDataTypeMap.put(ref, type);
+            }
+            return type;
+        } catch (RuntimeException e) {
+            userDataTypeMap.remove(ref);
+            log.appendMsg("Failed to resolve type reference 0x" + Long.toHexString(ref));
             log.appendException(e);
             return DataType.DEFAULT;
+        } finally {
+            resolving.remove(ref);
         }
     }
 
     public DataType convertFundamentalTypeToDataType(FundamentalType ft) {
+        if (ft.isMwccExtension() && !dwarfProgram.importsMwccExtensions()) {
+            return DataType.DEFAULT;
+        }
         // Use BuiltInDataTypeManager for retrieving core built-in types
         DataTypeManager builtInDataTypeManager = BuiltInDataTypeManager.getDataTypeManager();
         // Use the program's DataTypeManager for adding new, custom types

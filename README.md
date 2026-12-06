@@ -11,7 +11,7 @@ Updated from [this fork](https://github.com/dbalatoni13/ghidra-dwarf1/tree/maste
 3. Fixed and (slightly) expanded code for variable imporing 
 4. Added support for DWARF1 MWCC extensions. These were used by MetroWerks CodeWarrior PS2 SDK.
 5. Added source line info support (MWCC PS2 `.line` section)
-6. Updated to Ghidra 11.3.2/11.4.2
+6. Updated to Ghidra 12.2
 7. VSCode support
 8. Some QOL changes
 
@@ -24,7 +24,7 @@ Usage
 * Download the built extension from GitHub
   * Visit the [Releases](../../releases) page, normally use the latest release
   * Download the built extension zip file, the name will be similar to:
-    `ghidra_11.X.X_PUBLIC_YYYYMMDD_ghidra_dwarf1.zip`
+    `ghidra_12.2_PUBLIC_YYYYMMDD_ghidra-dwarf1.zip`
 * If you don't already have Ghdira, download and install Ghidra from
   https://ghidra-sre.org/
 * Install the extension into Ghidra
@@ -35,6 +35,10 @@ Usage
     above and select it
   * Press `OK`
   * You will be prompted to restart Ghidra for the changes to take effect
+* Before running analysis, select `DWARF1` in the analysis options. Clear
+  `Import MWCC extensions` to skip MWCC-specific types, variable locations, and
+  PS2 source line information. The option is enabled by default and is saved
+  with the program.
 
 Build
 -----
@@ -43,9 +47,9 @@ Build
 
 Before you begin, ensure you have the following installed:
 
-* **Java Development Kit (JDK) 11 or later**: Ghidra typically requires a specific JDK version.
-* **Ghidra Installation**: An existing installation of Ghidra (e.g., `ghidra_11.X.X_PUBLIC`).
-* **Visual Studio Code**: With the following extensions installed:
+* **Java Development Kit (JDK) 25**: Set `JAVA_HOME` to the JDK 25 installation directory or make JDK 25 the default on your `PATH`.
+* **Ghidra 12.2**: Point `GHIDRA_INSTALL_DIR` to the extracted `ghidra_12.2_PUBLIC` directory.
+* **Visual Studio Code** (optional): With the following extensions installed:
     * **Extension Pack for Java** (includes Language Support for Java, Debugger for Java, etc.)
     * **Gradle for Java**
     * **Python** (if you plan to work with PyGhidra scripts)
@@ -82,6 +86,9 @@ Before you begin, ensure you have the following installed:
     ```bash
     ./gradlew buildExtension
     ```
+    In Windows PowerShell, run `.\gradlew.bat buildExtension`. The installable ZIP is written to `dist/`.
+    To select a different Ghidra installation for a single build, pass
+    `-PGHIDRA_INSTALL_DIR=/path/to/ghidra_12.2_PUBLIC`. This overrides the environment variable.
     Alternatively, in VS Code, open the "Gradle" view (the elephant icon in the Activity Bar), expand your project, and run the `buildExtension` task.
 
 4.  **Run and Debug in VS Code**:

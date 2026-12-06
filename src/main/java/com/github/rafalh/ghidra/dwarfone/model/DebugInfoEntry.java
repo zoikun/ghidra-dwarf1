@@ -9,54 +9,79 @@ import java.util.Objects;
 import java.util.Optional;
 
 import ghidra.app.util.bin.BinaryReader;
+import ghidra.app.util.bin.ByteProviderWrapper;
 
-public class DebugInfoEntry {
+public final class DebugInfoEntry {
     
     private final long ref;
-    private final long length; // Added field to store the length
-    private final int rawTag;
     private final Tag tag;
     private final Map<AttributeName, AttributeValue> attributes = new HashMap<>();
     private final Map<Integer, AttributeValue> userAttributes = new HashMap<>();
-    private DebugInfoEntry parent; // Not final, as it's set by the parser
+    private final DebugInfoEntry parent;
     private final List<DebugInfoEntry> children = new ArrayList<>();
-    
-    public DebugInfoEntry(BinaryReader reader, DebugInfoEntry parent) throws IOException {
-        ref = reader.getPointerIndex();
-        long initialLengthRead = reader.readNextUnsignedInt(); // Read the length first
-        
-        // DWARF 1.1.0 terminator check: length < 8 (typically 0 or 4 for padding/terminator)
-        if (initialLengthRead < 8) {
-            this.length = initialLengthRead; // Store the short length
-            rawTag = -1;
-            tag = Tag.NULL;
-            reader.setPointerIndex(ref + this.length); // Advance reader past this terminator DIE
-        } else {
-            this.length = initialLengthRead; // Store the full length
-            rawTag = reader.readNextUnsignedShort();
-            tag = Tag.decode(rawTag);
 
-            // Calculate the end index for attributes (length includes 4-byte length + 2-byte tag)
-            long attributesAndChildrenEndIndex = ref + this.length;
-            
-            // Read attributes until the end of this DIE's declared attribute block
-            while (reader.getPointerIndex() < attributesAndChildrenEndIndex) {
-                Map.Entry<Integer, AttributeValue> at = AttributeUtils.readAttribute(reader);
-                AttributeName attributeName = AttributeName.decode(at.getKey());
-                if (attributeName != AttributeName.USER) {
-                    attributes.put(attributeName, at.getValue());
-                } else {
-                    userAttributes.put(at.getKey(), at.getValue());
+    public DebugInfoEntry(BinaryReader reader, DebugInfoEntry parent, long scopeEnd,
+            boolean mwccExtensions) throws IOException {
+        ref = reader.getPointerIndex();
+        this.parent = parent;
+        long remaining = scopeEnd - ref;
+        long length = remaining >= Integer.BYTES ? reader.readUnsignedInt(ref) : 0;
+        if (length == 0) {
+            // DWARF 1.1 permits short all-zero terminators at scope boundaries.
+            if (remaining > 7) {
+                throw new IOException("Null entry outside a scope boundary at 0x" + Long.toHexString(ref));
+            }
+            for (long offset = ref; offset < scopeEnd; offset++) {
+                if (reader.readByte(offset) != 0) {
+                    throw new IOException("Invalid null entry at 0x" + Long.toHexString(ref));
                 }
             }
+            tag = Tag.NULL;
+            reader.setPointerIndex(scopeEnd);
+            return;
         }
-        
-        this.parent = parent; 
-        if (parent != null && tag != Tag.NULL) {
-            parent.children.add(this); 
+        if (length < Integer.BYTES || length > remaining) {
+            throw new IOException("Invalid DIE length " + length + " at 0x" + Long.toHexString(ref));
+        }
+        reader.setPointerIndex(ref + length);
+        if (length < 8) {
+            tag = Tag.NULL;
+            return;
+        }
+
+        BinaryReader entry = new BinaryReader(
+                new ByteProviderWrapper(reader.getByteProvider(), ref, length), reader.isLittleEndian());
+        entry.setPointerIndex(Integer.BYTES);
+        try {
+            Tag decodedTag = Tag.decode(entry.readNextUnsignedShort());
+            tag = !mwccExtensions && decodedTag == Tag.OVERLAY_BRANCH ? Tag.USER : decodedTag;
+            if (tag == Tag.PADDING) {
+                return;
+            }
+            while (entry.getPointerIndex() < length) {
+                Map.Entry<Integer, AttributeValue> at = AttributeUtils.readAttribute(entry);
+                AttributeName attributeName = AttributeName.decode(at.getKey());
+                if (!mwccExtensions && attributeName.isMwccExtension()) {
+                    continue;
+                }
+                if (attributeName == AttributeName.SIBLING &&
+                    !(at.getValue() instanceof RefAttributeValue)) {
+                    throw new IOException("AT_sibling must use FORM_REF");
+                }
+                if (attributeName == AttributeName.USER) {
+                    userAttributes.put(at.getKey(), at.getValue());
+                } else {
+                    attributes.put(attributeName, at.getValue());
+                }
+            }
+        } catch (IOException | IllegalArgumentException e) {
+            throw new IOException("Invalid DIE at 0x" + Long.toHexString(ref), e);
+        }
+        if (parent != null) {
+            parent.children.add(this);
         }
     }
-    
+
     @Override
     public String toString() {
         return Long.toHexString(ref) + ":" + Objects.toString(tag) + attributes.toString();
@@ -64,10 +89,6 @@ public class DebugInfoEntry {
     
     public long getRef() {
         return ref;
-    }
-    
-    public long getLength() {
-        return length;
     }
     
     public Tag getTag() {
@@ -88,11 +109,6 @@ public class DebugInfoEntry {
     
     public DebugInfoEntry getParent() {
         return parent;
-    }
-    
-    // Method to set parent, useful if parent is determined after initial construction
-    public void setParent(DebugInfoEntry parent) {
-        this.parent = parent;
     }
     
     public List<DebugInfoEntry> getChildren() {

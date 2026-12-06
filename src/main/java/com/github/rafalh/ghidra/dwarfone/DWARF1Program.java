@@ -15,17 +15,23 @@ public class DWARF1Program {
 
 	private final Program program;
 	private final AddressSetView set;
+	private final boolean mwccExtensions;
 	private final Map<Long, DebugInfoEntry> dieMap = new HashMap<>();
 	
-	DWARF1Program(Program program, AddressSetView set) {
+	DWARF1Program(Program program, AddressSetView set, boolean mwccExtensions) {
 		this.program = program;
 		this.set = set;
+		this.mwccExtensions = mwccExtensions;
 	}
 	
 	public Program getProgram() {
 		return program;
 	}
 	
+	public boolean importsMwccExtensions() {
+		return mwccExtensions;
+	}
+
 	public boolean isLittleEndian() {
 		return !program.getLanguage().isBigEndian();
 	}

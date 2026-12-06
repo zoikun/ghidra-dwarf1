@@ -3,6 +3,7 @@ package com.github.rafalh.ghidra.dwarfone.model;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import ghidra.app.util.bin.BinaryReader;
 import ghidra.app.util.bin.ByteProvider;
@@ -18,12 +19,17 @@ public class LocationDescription {
 		return atoms;
 	}
 	
-	public static LocationDescription read(ByteProvider bp, boolean isLittleEndian) throws IOException {
+	public static Optional<LocationDescription> read(ByteProvider bp, boolean isLittleEndian,
+			boolean mwccExtensions) throws IOException {
 		BinaryReader br = new BinaryReader(bp, isLittleEndian);
 		List<LocationAtom> atoms = new ArrayList<>();
 		while (br.getPointerIndex() < bp.length()) {
 			int id = br.readNextUnsignedByte();
 			var op = LocationAtomOp.decode(id);
+			if (!mwccExtensions && (op == LocationAtomOp.FPREG || op == LocationAtomOp.FPDREG ||
+					op == LocationAtomOp.DEREF8)) {
+				return Optional.empty();
+			}
 			Long arg;
 			switch (op) {
 			case REG:
@@ -43,7 +49,7 @@ public class LocationDescription {
 				break;
 			}
 		}
-		return new LocationDescription(atoms);
+		return Optional.of(new LocationDescription(atoms));
 	}
 	
 	

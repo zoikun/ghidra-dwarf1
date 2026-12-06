@@ -32,24 +32,24 @@
 //----------------------START "DO NOT MODIFY" SECTION------------------------------
 def ghidraInstallDir
 
-if (System.env.GHIDRA_INSTALL_DIR) {
-	ghidraInstallDir = System.env.GHIDRA_INSTALL_DIR
-}
-else if (project.hasProperty("GHIDRA_INSTALL_DIR")) {
+if (project.hasProperty("GHIDRA_INSTALL_DIR")) {
 	ghidraInstallDir = project.getProperty("GHIDRA_INSTALL_DIR")
+}
+else if (System.env.GHIDRA_INSTALL_DIR) {
+	ghidraInstallDir = System.env.GHIDRA_INSTALL_DIR
 }
 else {
 	logger.warn("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
     logger.warn("! Ghidra build requires the GHIDRA_INSTALL_DIR environment variable")
     logger.warn("! or project property to be set to a valid Ghidra installation.")
-    logger.warn("! Example: export GHIDRA_INSTALL_DIR=/path/to/ghidra_11.3")
-    logger.warn("! Example: gradle -PGHIDRA_INSTALL_DIR=/path/to/ghidra_11.3 buildExtension")
+    logger.warn("! Example: export GHIDRA_INSTALL_DIR=/path/to/ghidra_12.2_PUBLIC")
+    logger.warn("! Example: gradle -PGHIDRA_INSTALL_DIR=/path/to/ghidra_12.2_PUBLIC buildExtension")
     logger.warn("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!")
     throw new GradleException("GHIDRA_INSTALL_DIR not set. Please refer to the Ghidra development guide.")
 }
 
 task distributeExtension {
-	group "Ghidra"
+	group = "Ghidra"
 
 	apply from: new File(ghidraInstallDir).getCanonicalPath() + "/support/buildExtension.gradle"
 	dependsOn ':buildExtension'

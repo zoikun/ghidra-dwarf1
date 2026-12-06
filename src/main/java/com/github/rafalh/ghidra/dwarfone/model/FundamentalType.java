@@ -76,6 +76,10 @@ public enum FundamentalType {
 		this.value = value;
 	}
 	
+	public boolean isMwccExtension() {
+		return value != null && value >= LO_USER;
+	}
+
 	public static FundamentalType fromValue(int value) {
 		FundamentalType ft = VALUE_MAP.get(value);
 		if (ft == null) {

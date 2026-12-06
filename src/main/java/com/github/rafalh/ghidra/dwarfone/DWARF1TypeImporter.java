@@ -1,12 +1,15 @@
 package com.github.rafalh.ghidra.dwarfone;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Locale;
 import java.util.stream.Collectors;
 
@@ -37,12 +40,15 @@ import ghidra.program.model.data.ParameterDefinition;
 import ghidra.program.model.data.ParameterDefinitionImpl;
 import ghidra.program.model.data.Structure;
 import ghidra.program.model.data.StructureDataType;
+import ghidra.program.model.data.TypedefDataType;
 import ghidra.program.model.data.Union;
 import ghidra.program.model.data.UnionDataType;
 import ghidra.program.model.data.VoidDataType;
 import ghidra.program.model.data.DataTypeComponent;
 
 public class DWARF1TypeImporter {
+
+    private static final int UNKNOWN_ARRAY_DIMENSION = -1;
 
     private final DWARF1Program program;
     private final MessageLog log;
@@ -77,12 +83,12 @@ public class DWARF1TypeImporter {
                 case SUBROUTINE_TYPE:
                     return processSubroutineType(die);
                 case TYPEDEF:
+                    return processTypedef(die);
                 case STRING_TYPE:
                 case POINTER_TYPE:
                 case PTR_TO_MEMBER_TYPE:
                 case SET_TYPE:
                 case SUBRANGE_TYPE:
-                    // TODO
                     throw new IllegalArgumentException(
                         "Unsupported debug info entry tag: " + die.getTag());
                 default:
@@ -93,6 +99,24 @@ public class DWARF1TypeImporter {
         catch (Exception e) {
             throw new RuntimeException("Failed to process type debug info entry " + die, e);
         }
+    }
+
+    private DataType processTypedef(DebugInfoEntry die) {
+        String name = DWARF1ImportUtils.extractName(die)
+                .orElseThrow(() -> new IllegalArgumentException("typedef is missing its name"));
+        if (die.getAttribute(AttributeName.FUND_TYPE).isEmpty() &&
+            die.getAttribute(AttributeName.USER_DEF_TYPE).isEmpty() &&
+            die.getAttribute(AttributeName.MOD_FUND_TYPE).isEmpty() &&
+            die.getAttribute(AttributeName.MOD_U_D_TYPE).isEmpty()) {
+            throw new IllegalArgumentException("typedef is missing its base type");
+        }
+        DataType base = typeExtractor.extractDataType(die);
+        if (base == DataType.DEFAULT) {
+            return DataType.DEFAULT;
+        }
+        DataTypeManager manager = program.getDataTypeManager();
+        return manager.resolve(new TypedefDataType(categoryPath, name, base, manager),
+                DataTypeConflictHandler.DEFAULT_HANDLER);
     }
 
     private DataType processSubroutineType(DebugInfoEntry die) {
@@ -145,31 +169,24 @@ public class DWARF1TypeImporter {
                 var av = attributeEntry.getValue();
                 baseDt = typeExtractor.extractDataType(at, av);
             }
-            else if (fmt == Format.FT_C_C) {
-                // type of index - unused
-                FundamentalType.fromValue(br.readNextUnsignedShort());
+            else if (fmt == Format.FT_C_C || fmt == Format.FT_C_X) {
+                FundamentalType.fromValue(br.readNextUnsignedShort()); // Index type
                 int minIndex = br.readNextInt();
-                int maxIndex = br.readNextInt();
-                int numElements = maxIndex - minIndex + 1;
-                dims.add(numElements);
-            }
-            else if (fmt == Format.FT_C_X) {
-                // type of index - unused
-                FundamentalType.fromValue(br.readNextUnsignedShort());
-                int minIndex = br.readNextInt();
-                int size = br.readNextUnsignedShort();
-                if (size == 0) {
-                    int location = 0;
+                OptionalLong upperBound = fmt == Format.FT_C_C
+                        ? OptionalLong.of(br.readNextInt()) : readArrayUpperBound(br);
+                if (upperBound.isEmpty()) {
+                    dims.add(UNKNOWN_ARRAY_DIMENSION);
+                    continue;
                 }
-                else {
-                    // TODO
-                    long block = br.readNextValue(size);
-                    //                    int location = processBlock(block);
+                long maxIndex = upperBound.getAsLong();
+                long numElements = (long) maxIndex - minIndex + 1;
+                if (numElements < 0 || numElements > Integer.MAX_VALUE) {
+                    throw new IOException("Invalid array bounds: " + minIndex + ".." + maxIndex);
                 }
+                dims.add((int) numElements);
             }
             else {
-                log.appendMsg("Unsupported format " + fmt + " in " + die);
-                break;
+                throw new IOException("Unsupported array subscript format " + fmt);
             }
         }
         if (baseDt == null) {
@@ -178,18 +195,57 @@ public class DWARF1TypeImporter {
         DataType dt = baseDt;
         Collections.reverse(dims);
         for (int dim : dims) {
-            if (dim < 0) {
-                throw new IllegalArgumentException("Bad array dimension: " + dim);
+            if (dim == UNKNOWN_ARRAY_DIMENSION) {
+                // A fixed outer dimension would require a known stride for this array.
+                dt = new ArrayDataType(dt, 0, -1, program.getDataTypeManager());
+                break;
             }
             if (dim == 0) {
                 // Ghidra does not support array data type with length 0 so return it as void type, which has zero size
                 dt = VoidDataType.dataType;
                 break;
             }
+            if ((long) dim * dt.getAlignedLength() > Integer.MAX_VALUE) {
+                throw new IOException("Array size exceeds the maximum data type length");
+            }
             dt = new ArrayDataType(dt, dim, -1, program.getDataTypeManager());
         }
         dwarfTypeManager.registerType(die.getRef(), dt);
         return dt;
+    }
+
+    private OptionalLong readArrayUpperBound(BinaryReader reader) throws IOException {
+        int length = reader.readNextUnsignedShort();
+        if (length == 0) {
+            return OptionalLong.empty();
+        }
+        var bytes = new ByteArrayProvider(reader.readNextByteArray(length));
+        var expression = LocationDescription.read(bytes, program.isLittleEndian(),
+                program.importsMwccExtensions());
+        if (expression.isEmpty()) {
+            return OptionalLong.empty();
+        }
+
+        Deque<Long> stack = new ArrayDeque<>();
+        for (var atom : expression.get().getAtoms()) {
+            switch (atom.getOp()) {
+                case CONST -> stack.push(atom.getArg());
+                case ADD -> {
+                    if (stack.size() < 2) {
+                        throw new IOException("OP_ADD in array bound requires two operands");
+                    }
+                    stack.push(stack.pop() + stack.pop());
+                }
+                default -> {
+                    // Registers and memory locations require the program's runtime state.
+                    return OptionalLong.empty();
+                }
+            }
+        }
+        if (stack.size() != 1) {
+            throw new IOException("Array bound expression must produce one value");
+        }
+        return OptionalLong.of(stack.pop());
     }
 
     private DataType processClassType(DebugInfoEntry die) {
@@ -211,12 +267,6 @@ public class DWARF1TypeImporter {
         }
 
         DataTypeManager dataTypeManager = program.getDataTypeManager();
-        DataType existingDt = dataTypeManager.getDataType(categoryPath, ghidraTypeName);
-        if (existingDt != null) {
-            dwarfTypeManager.registerType(die.getRef(), existingDt);
-            return existingDt;
-        }
-
         if (byteSizeOpt.isEmpty()) {
             throw new IllegalArgumentException("class type is missing byte size attribute");
         }
@@ -296,14 +346,10 @@ public class DWARF1TypeImporter {
         }
 
         DataTypeManager dataTypeManager = program.getDataTypeManager();
-        DataType existingDt = dataTypeManager.getDataType(categoryPath, ghidraTypeName);
-        if (existingDt != null) {
-            dwarfTypeManager.registerType(die.getRef(), existingDt);
-            return existingDt;
-        }
-
         UnionDataType tempUnionDt =
             new UnionDataType(categoryPath, ghidraTypeName, dataTypeManager);
+
+        dwarfTypeManager.registerType(die.getRef(), tempUnionDt);
 
         // populate the union before dedup
         for (DebugInfoEntry childDie : die.getChildren()) {
@@ -383,12 +429,6 @@ public class DWARF1TypeImporter {
                             e.getMessage());
                 }
             }
-        }
-
-        DataType existingDt = dataTypeManager.getDataType(categoryPath, ghidraEnumName);
-        if (existingDt != null) {
-            dwarfTypeManager.registerType(die.getRef(), existingDt);
-            return existingDt;
         }
 
         DataType enumDt =

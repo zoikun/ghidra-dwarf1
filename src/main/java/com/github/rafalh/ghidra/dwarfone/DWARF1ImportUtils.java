@@ -24,13 +24,12 @@ public class DWARF1ImportUtils {
 	 * AT_stmt_list is one example where compilers differ in which form they use.
 	 */
 	static Optional<Long> extractNumericAttribute(DebugInfoEntry die, AttributeName name) {
-		var asConst = die.<ConstAttributeValue>getAttribute(name);
-		if (asConst.isPresent()) return Optional.of(asConst.get().get().longValue());
-		var asRef = die.<RefAttributeValue>getAttribute(name);
-		if (asRef.isPresent()) return Optional.of(asRef.get().get());
-		var asAddr = die.<AddrAttributeValue>getAttribute(name);
-		if (asAddr.isPresent()) return Optional.of(asAddr.get().get());
-		return Optional.empty();
+		return die.getAttribute(name).flatMap(value -> switch (value) {
+			case ConstAttributeValue constant -> Optional.of(constant.get().longValue());
+			case RefAttributeValue reference -> Optional.of(reference.get());
+			case AddrAttributeValue address -> Optional.of(address.get());
+			default -> Optional.empty();
+		});
 	}
 
 	static Optional<String> extractName(DebugInfoEntry die) {
@@ -40,14 +39,14 @@ public class DWARF1ImportUtils {
 	
 	static Optional<LocationDescription> extractLocation(DebugInfoEntry die, DWARF1Program dwarfProgram) {
 		return die.<BlockAttributeValue>getAttribute(AttributeName.LOCATION)
-				.map(av -> decodeLocation(av.get(), dwarfProgram.isLittleEndian()));
+				.flatMap(av -> decodeLocation(av.get(), dwarfProgram));
 		
 	}
 	
-	private static LocationDescription decodeLocation(byte[] encodedLocation, boolean isLittleEndian) {
+	private static Optional<LocationDescription> decodeLocation(byte[] encodedLocation, DWARF1Program program) {
 		var bp = new ByteArrayProvider(encodedLocation);
 		try {
-			return LocationDescription.read(bp, isLittleEndian);
+			return LocationDescription.read(bp, program.isLittleEndian(), program.importsMwccExtensions());
 		} catch (IOException e) {
 			throw new IllegalArgumentException("Failed to parse location", e);
 		}

@@ -95,7 +95,7 @@ public class DWARF1TypeExtractor {
 			throw new IllegalStateException("Failed to decode mod fund type", e);
 		}
 		DataType baseDt = dwarfTypeManager.convertFundamentalTypeToDataType(ft);
-		return applyTypeModifiers(mods, baseDt);
+		return baseDt == DataType.DEFAULT ? baseDt : applyTypeModifiers(mods, baseDt);
 	}
 	
 	private DataType decodeModUserDefType(byte[] data) {

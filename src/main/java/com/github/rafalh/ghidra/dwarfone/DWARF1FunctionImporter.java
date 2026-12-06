@@ -24,10 +24,11 @@ import ghidra.program.model.pcode.Varnode; // Added import for Varnode
 import ghidra.program.model.symbol.SourceType;
 import ghidra.util.exception.DuplicateNameException;
 import ghidra.util.exception.InvalidInputException;
+import ghidra.util.exception.CancelledException;
 import ghidra.util.task.TaskMonitor;
 import ghidra.program.model.listing.CommentType;
 
-public class DWARF1FunctionImporter {
+public class DWARF1FunctionImporter implements AutoCloseable {
 
     private static final Map<String, String> OPERATORS = Map.ofEntries(
             Map.entry("__pl", "+"),
@@ -68,7 +69,8 @@ public class DWARF1FunctionImporter {
     private final DWARF1TypeExtractor typeExtractor;
     private final FunctionManager functionManager;
     private final TaskMonitor monitor;
-    private final DecompInterface dif;
+    private DecompInterface dif;
+    private boolean decompilerUnavailable;
     private DWARFRegisterMappings dwarfRegisterMappings;
 
     DWARF1FunctionImporter(DWARF1Program dwarfProgram, MessageLog log, DWARF1TypeManager dwarfTypeManager,
@@ -79,8 +81,6 @@ public class DWARF1FunctionImporter {
         this.typeExtractor = typeExtractor;
         this.monitor = monitor;
         functionManager = dwarfProgram.getProgram().getFunctionManager();
-        dif = new DecompInterface();
-        dif.openProgram(dwarfProgram.getProgram());
 
         Language currentLanguage = dwarfProgram.getProgram().getLanguage();
 
@@ -98,7 +98,33 @@ public class DWARF1FunctionImporter {
         }
     }
 
-    void processSubroutine(DebugInfoEntry die) {
+    private boolean openDecompiler() {
+        if (dif != null) {
+            return true;
+        }
+        if (decompilerUnavailable) {
+            return false;
+        }
+        dif = new DecompInterface();
+        if (dif.openProgram(dwarfProgram.getProgram())) {
+            return true;
+        }
+        log.appendMsg("DWARF1: Failed to open decompiler: " + dif.getLastMessage());
+        close();
+        decompilerUnavailable = true;
+        return false;
+    }
+
+    @Override
+    public void close() {
+        if (dif != null) {
+            dif.dispose();
+            dif = null;
+        }
+    }
+
+    void processSubroutine(DebugInfoEntry die) throws CancelledException {
+        monitor.checkCancelled();
         Optional<String> nameOptional = DWARF1ImportUtils.extractName(die);
         Optional<AddrAttributeValue> lowPcAttributeOptional = die.getAttribute(AttributeName.LOW_PC);
         Optional<AddrAttributeValue> highPcAttributeOptional = die.getAttribute(AttributeName.HIGH_PC);
@@ -160,6 +186,7 @@ public class DWARF1FunctionImporter {
             Map<Register, Variable> regVariables = new HashMap<>();
 
             for (DebugInfoEntry childDie : die.getChildren()) {
+                monitor.checkCancelled();
                 switch (childDie.getTag()) {
                     case FORMAL_PARAMETER:
                         String paramName = DWARF1ImportUtils.extractName(childDie).orElse(null);
@@ -189,7 +216,13 @@ public class DWARF1FunctionImporter {
             fun.updateFunction(null, returnParam, params, FunctionUpdateType.DYNAMIC_STORAGE_FORMAL_PARAMS, true,
                     SourceType.IMPORTED);
 
-            HighFunction highFunc = dif.decompileFunction(fun, 180, monitor).getHighFunction();
+            monitor.checkCancelled();
+            if (regVariables.isEmpty() || !openDecompiler()) {
+                return;
+            }
+            var result = dif.decompileFunction(fun, 180, monitor);
+            monitor.checkCancelled();
+            HighFunction highFunc = result.getHighFunction();
 
             if (highFunc == null) {
                 log.appendMsg("WARNING: Decompilation failed for function " + fun.getName() + " at " + fun.getEntryPoint() + ". Skipping HighFunction symbol mapping for local variables.");
@@ -224,8 +257,9 @@ public class DWARF1FunctionImporter {
     }
 
     private void handleNestedBlock(DebugInfoEntry die, Function fun, Map<Register, Variable> regVariables, boolean inlined)
-            throws InvalidInputException, DuplicateNameException {
+            throws InvalidInputException, DuplicateNameException, CancelledException {
         for (DebugInfoEntry childDie : die.getChildren()) {
+            monitor.checkCancelled();
             switch (childDie.getTag()) {
                 case LOCAL_VARIABLE:
                     importLocalVariables(childDie, fun, regVariables, inlined);
@@ -368,7 +402,7 @@ public class DWARF1FunctionImporter {
 
     private Optional<DataType> determineMemberClassType(DebugInfoEntry die) {
         // Function defined in class body
-        if (die.getParent().getTag() == Tag.CLASS_TYPE) {
+        if (die.getParent() != null && die.getParent().getTag() == Tag.CLASS_TYPE) {
             return Optional.of(dwarfTypeManager.getUserDataType(die.getParent().getRef()));
         }
         // Function defined outside of the class body should have AT_member attribute

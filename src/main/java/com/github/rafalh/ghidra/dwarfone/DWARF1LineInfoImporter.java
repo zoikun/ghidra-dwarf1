@@ -12,6 +12,7 @@ import ghidra.app.util.importer.MessageLog;
 import ghidra.program.model.address.Address;
 import ghidra.program.model.listing.CommentType;
 import ghidra.program.model.listing.Listing;
+import ghidra.util.exception.CancelledException;
 import ghidra.util.task.TaskMonitor;
 
 /**
@@ -53,7 +54,7 @@ public class DWARF1LineInfoImporter {
      * Processes a single COMPILE_UNIT DIE: reads its AT_stmt_list offset,
      * then parses the corresponding block in the .line section.
      */
-    void processCompileUnit(DebugInfoEntry cuDie, ByteProvider lineBp) throws IOException {
+    void processCompileUnit(DebugInfoEntry cuDie, ByteProvider lineBp) throws IOException, CancelledException {
         var blockOffset = DWARF1ImportUtils.extractNumericAttribute(cuDie, AttributeName.STMT_LIST);
         if (blockOffset.isEmpty()) {
             return;
@@ -66,7 +67,7 @@ public class DWARF1LineInfoImporter {
         parseLineBlock(lineBp, blockOffset.get(), cuName);
     }
 
-    private void parseLineBlock(ByteProvider bp, long blockOffset, String cuName) throws IOException {
+    private void parseLineBlock(ByteProvider bp, long blockOffset, String cuName) throws IOException, CancelledException {
         long fileLen = bp.length();
         if (blockOffset + BLOCK_HEADER_SIZE > fileLen) {
             log.appendMsg(String.format("[DWARF1 .line] Block offset 0x%X out of bounds.", blockOffset));
@@ -95,9 +96,7 @@ public class DWARF1LineInfoImporter {
         Listing listing = dwarfProgram.getProgram().getListing();
 
         while (br.getPointerIndex() + ENTRY_SIZE <= blockEnd) {
-            if (monitor.isCancelled()) {
-                break;
-            }
+            monitor.checkCancelled();
 
             int  line    = br.readNextUnsignedShort(); // line number
             br.readNextUnsignedShort();                // zero

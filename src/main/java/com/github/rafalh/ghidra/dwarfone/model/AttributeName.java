@@ -50,7 +50,7 @@ public enum AttributeName {
 	UPPER_BOUND(0x02F0),
 	VIRTUAL(0x0300),
 	//MWCC
-	MANGLED(0x2008),
+	MANGLED(0x2000),
 	RESTORE_SP(0x2010),
 	GLOBAL_REF(0x2020),
 	RESTORE_S0(0x2040),
@@ -109,6 +109,10 @@ public enum AttributeName {
 		this.value = value;
 	}
 	
+	public boolean isMwccExtension() {
+		return value != null && value >= LO_USER;
+	}
+
 	public static AttributeName decode(int value) {
 		AttributeName at = VALUE_MAP.get(value);
 		if (at == null) {
